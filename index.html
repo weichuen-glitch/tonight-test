@@ -76,6 +76,7 @@ async function derive(pw) {
 }
 async function check(k) {
   const r = await fetch('d/check.bin', { cache: 'no-store' });
+  if (!r.ok) throw new Error('网络不稳,等一下再试');
   const buf = await r.arrayBuffer();
   try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(buf, 0, 12) }, k.aes, new Uint8Array(buf, 12)); return true; }
   catch (_) { return false; }
@@ -102,10 +103,10 @@ async function enter() {
   if (!('serviceWorker' in navigator) || !window.crypto || !crypto.subtle) {
     $('wait').innerHTML = '<p>这个浏览器打不开,请用手机 Chrome。</p>'; return;
   }
-  navigator.serviceWorker.register('sw.js', { scope: './' });
+  navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => { $('form').classList.add('hide'); $('wait').classList.remove('hide'); $('wait').innerHTML = '<p>这个浏览器打不开,可能是无痕模式。请用平常的 Chrome 或 Safari 打开。</p>'; });
   let k = null;
   try { k = await dbGet(); } catch (_) {}
-  if (k) { enter(); return; }
+  if (k && await Promise.race([check(k).catch(() => true), sleep(5000).then(() => true)])) { enter(); return; }   // 换过密码就重新问;断网或很慢时照旧放行
   $('wait').classList.add('hide');
   $('form').classList.remove('hide');
   $('pw').focus();

@@ -1,17 +1,22 @@
 // Decrypts the locked game files on this phone. Nothing readable is stored on the server.
-const VER = '20261215155356';
+const VER = '20261215173157';
 const CACHE = 'hb-t-enc';   // kept across updates; each file is keyed by its own version
 let vers = null, versAt = 0, index = null;
+let failAt = 0, pend = null;
 async function getVers(force) {
   if (vers && !force && Date.now() - versAt < 60000) return vers;
-  try {
-    const r = await fetch(new URL('d/v.json', self.registration.scope).pathname + '?t=' + Date.now(), { cache: 'no-store' });
-    if (r.ok) { const j = await r.json(); index = j; vers = Object.fromEntries(Object.entries(j.files).map(([n, f]) => [n, f[0]])); versAt = Date.now(); }
-  } catch (_) {}
-  return vers || {};
+  if (!force && Date.now() - failAt < 30000) return vers || {};   // 刚刚才抓不到:先用手机里有的,不要每个档都干等
+  return pend ||= (async () => {
+    try {
+      const r = await fetch(new URL('d/v.json', self.registration.scope).pathname + '?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout?.(8000) });
+      if (!r.ok) throw 0;
+      const j = await r.json(); index = j; vers = Object.fromEntries(Object.entries(j.files).map(([n, f]) => [n, f[0]])); versAt = Date.now();
+    } catch (_) { failAt = Date.now(); }
+    pend = null; return vers || {};
+  })();
 }
 // 几百个小档并成几包放在网上,要哪个档就只抓那一段。
-async function fetchPacked(name) {
+async function fetchPacked(name, again) {
   if (!index) await getVers(true);
   const f = index && index.files[name]; if (!f) return new Response('', { status: 404 });
   const [, first, off, len] = f, P = index.pack, parts = [];
@@ -20,6 +25,7 @@ async function fetchPacked(name) {
     const r = await fetch(new URL('d/' + index.packs[first + p], self.registration.scope).pathname, { headers: { Range: `bytes=${a}-${b - 1}` } });
     if (r.status === 206) parts.push(await r.blob());
     else if (r.ok) parts.push((await r.blob()).slice(a, b));
+    else if (!again) { await getVers(true); return fetchPacked(name, true); }   // 刚换版,旧包没了:重读清单再抓一次
     else return new Response('', { status: 404 });
   }
   const body = new Blob(parts);
@@ -107,7 +113,7 @@ async function serve(req, path) {
   const isV = path.endsWith('.mp4');
   const cache = await caches.open(isV ? VCACHE : CACHE);
   let r = await cache.match(url);
-  if (!r && !v[name]) r = await cache.match(BASE + 'd/' + name + '.bin', { ignoreSearch: true });   // offline: use what we have
+  if (!r && !v[name]) r = (await cache.matchAll(BASE + 'd/' + name + '.bin', { ignoreSearch: true })).pop();   // offline: use what we have
   if (!r) {
     try { r = await fetchPacked(name); } catch (_) { return new Response('', { status: 503 }); }
     if (!r.ok) return new Response('', { status: 404 });
