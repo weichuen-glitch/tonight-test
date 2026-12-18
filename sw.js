@@ -1,5 +1,5 @@
 // Decrypts the locked game files on this phone. Nothing readable is stored on the server.
-const VER = '20261216161351';
+const VER = '20261219001700';
 const CACHE = 'hb-t-enc';   // kept across updates; each file is keyed by its own version
 let vers = null, versAt = 0, index = null;
 let failAt = 0, pend = null;
@@ -79,20 +79,45 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(serve(e.request, u.pathname.slice(APP.length)));
 });
 
+// 影片第一次看:边下边放,不用等整支下载完;同一支同时有人要(播放 + 备着分享)也只下载一次(12-17 主窗二加)。
+const live = new Map();
+function stream(url, f, idx, done) {
+  if (live.has(url)) return live.get(url);
+  const [, first, off, len] = f, P = idx.pack, buf = new Uint8Array(len);
+  const st = { size: len, got: 0, bad: false, wait: [] }, wake = () => { const w = st.wait; st.wait = []; w.forEach((x) => x()); };
+  st.read = async (a, b) => { while (st.got < b) { if (st.bad) throw 0; await new Promise((x) => st.wait.push(x)); } return buf.slice(a, b).buffer; };
+  st.end = (async () => {
+    try {
+      for (let p = Math.floor(off / P); p <= Math.floor((off + len - 1) / P); p++) {
+        const a = Math.max(off, p * P) - p * P, b = Math.min(off + len, (p + 1) * P) - p * P;
+        const r = await fetch(new URL('d/' + idx.packs[first + p], self.registration.scope).pathname, { headers: { Range: `bytes=${a}-${b - 1}` } });
+        if (r.status !== 206 || !r.body) throw 0;
+        const rd = r.body.getReader(); let left = b - a;
+        for (;;) { const { done: fin, value } = await rd.read(); if (fin) break; if (value.length > left) throw 0; buf.set(value, st.got); st.got += value.length; left -= value.length; wake(); }
+        if (left) throw 0;
+      }
+      await done(new Blob([buf]));
+    } catch (_) { st.bad = st.got < len; wake(); }
+    live.delete(url); return !st.bad;
+  })();
+  live.set(url, st); return st;
+}
+const whole = (blob) => ({ size: blob.size, got: blob.size, read: (a, b) => blob.slice(a, b).arrayBuffer() });
+
 // 影片:只读、只解要播的那几段,一次最多 1 MB,不会整支进内存。
-async function video(req, blob, k) {
-  const head = new DataView(await blob.slice(0, 12).arrayBuffer());
+async function video(req, src, k) {
+  let head; try { head = new DataView(await src.read(0, 12)); } catch (_) { return new Response('', { status: 503 }); }
   if (head.getUint32(0) !== 0x57475631) return new Response('', { status: 500 });
   const total = Number(head.getBigUint64(4));
   const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') || '');
   let s = 0, en = total - 1;
   if (m && (m[1] || m[2])) { if (!m[1]) s = Math.max(0, total - Number(m[2])); else { s = Number(m[1]); if (m[2]) en = Math.min(Number(m[2]), total - 1); } }
   if (s >= total) return new Response('', { status: 416, headers: { 'Content-Range': 'bytes */' + total } });
-  const ranged = !!m; if (ranged) en = Math.min(en, s + 1048575);
+  const ranged = !!m; if (ranged) en = Math.min(en, s + 1048575, Math.max(Math.floor(s / CHUNK) + 1, Math.floor((src.got - 12) / SEG)) * CHUNK - 1);   // 还在下载:有多少先给多少,至少给一段
   const a = Math.floor(s / CHUNK), b = Math.floor(en / CHUNK), parts = [];
   try {
     for (let i = a; i <= b; i++) {
-      const seg = await blob.slice(12 + i * SEG, Math.min(12 + (i + 1) * SEG, blob.size)).arrayBuffer();
+      const seg = await src.read(12 + i * SEG, Math.min(12 + (i + 1) * SEG, src.size));
       parts.push(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(seg, 0, 12), additionalData: new TextEncoder().encode(String(i)) }, k.aes, new Uint8Array(seg, 12)));
     }
   } catch (_) { return new Response('', { status: 500 }); }
@@ -114,12 +139,18 @@ async function serve(req, path) {
   const cache = await caches.open(isV ? VCACHE : CACHE);
   let r = await cache.match(url);
   if (!r && !v[name]) r = (await cache.matchAll(BASE + 'd/' + name + '.bin', { ignoreSearch: true })).pop();   // offline: use what we have
+  const keep = async (x) => { try { await cache.put(url, new Response(x, { headers: { 'Content-Length': String(x.size) } })); const ks = await cache.keys(); for (const q of ks.slice(0, Math.max(0, ks.length - VKEEP))) await cache.delete(q); } catch (_) {} };
+  if (!r && isV && index?.files[name]) {
+    const st = stream(url, index.files[name], index, keep), out = await video(req, st, k);
+    if (out.ok) return out;   // 中途断了或旧包没了:走下面原本的办法再抓一次
+    r = await cache.match(url);
+  }
   if (!r) {
     try { r = await fetchPacked(name); } catch (_) { return new Response('', { status: 503 }); }
     if (!r.ok) return new Response('', { status: 404 });
     try { await cache.put(url, r.clone()); if (isV) { const ks = await cache.keys(); for (const q of ks.slice(0, Math.max(0, ks.length - VKEEP))) await cache.delete(q); } } catch (_) {}
   }
-  if (isV) return video(req, await r.blob(), k);
+  if (isV) return video(req, whole(await r.blob()), k);
   const buf = await r.arrayBuffer();
   let plain;
   try {
