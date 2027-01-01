@@ -1,5 +1,5 @@
 // Decrypts the locked game files on this phone. Nothing readable is stored on the server.
-const VER = '20270101095006';
+const VER = '20270101181202';
 const CACHE = 'hb-t-enc';   // kept across updates; each file is keyed by its own version
 let vers = null, versAt = 0, index = null;
 let failAt = 0, pend = null;
@@ -41,7 +41,7 @@ const BASE = new URL('./', self.registration.scope).pathname;
 const APP = BASE + 'app/';
 const VCACHE = CACHE + '-v', VKEEP = 30;   // 影片另放一格,只留最近看的 30 支
 const CHUNK = 262144, SEG = CHUNK + 28;
-const TYPES = { mp4: 'video/mp4', webp: 'image/webp', jpg: 'image/jpeg', html: 'text/html; charset=utf-8', mp3: 'audio/mpeg', png: 'image/png', json: 'application/json', webmanifest: 'application/manifest+json', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8' };
+const TYPES = { woff2: 'font/woff2', mp4: 'video/mp4', webp: 'image/webp', jpg: 'image/jpeg', html: 'text/html; charset=utf-8', mp3: 'audio/mpeg', png: 'image/png', json: 'application/json', webmanifest: 'application/manifest+json', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8' };
 let keys = null;
 
 function openDb() {
@@ -130,7 +130,7 @@ async function serve(req, path) {
   path = decodeURIComponent(path || 'index.html');
   if (path.endsWith('/')) path += 'index.html';
   const k = await getKeys();
-  if (!k) return req.mode === 'navigate' ? Response.redirect(BASE, 302) : new Response('', { status: 401 });
+  if (!k) return req.mode === 'navigate' ? Response.redirect(new URL(BASE, self.registration.scope), 302) : new Response('', { status: 401 });
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', k.mac, new TextEncoder().encode(path)));
   const name = Array.from(sig.slice(0, 16), (b) => b.toString(16).padStart(2, '0')).join('');
   const v = await getVers(req.mode === 'navigate');
